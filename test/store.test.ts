@@ -63,48 +63,6 @@ test('loadTask 对损坏任务书抛出带定位的错误', () => {
   rmSync(store.root, { recursive: true, force: true });
 });
 
-test('queue 串行化并发读改写：20 个并发 targets 增补一个不丢', async () => {
-  const store = freshStore();
-  store.saveTask(baseTask('20261001-a3f2'));
-  const operations = Array.from({ length: 20 }, (_, index) =>
-    store.queue(() => {
-      const current = store.loadTask('20261001-a3f2')!;
-      if (!current.targets.some((entry) => entry.name === `窗口${index}`)) current.targets.push({ name: `窗口${index}` });
-      store.saveTask(current);
-      store.appendEvent({ ts: current.updatedAt, task: current.id, event: 'relayed', version: 1, target: `窗口${index}` });
-      return index;
-    }),
-  );
-  const done = await Promise.all(operations);
-  assert.deepEqual(done, Array.from({ length: 20 }, (_, index) => index));
-  const final = store.loadTask('20261001-a3f2')!;
-  assert.equal(final.targets.length, 20);
-  const ledger = readFileSync(store.ledgerPath, 'utf8').trim().split('\n');
-  assert.equal(ledger.length, 20);
-});
-
-test('queue 单个操作失败不断链：后续操作照常执行', async () => {
-  const store = freshStore();
-  const boom = store
-    .queue(() => {
-      throw new Error('第一个操作炸了');
-    })
-    .catch((error: unknown) => `caught: ${(error as Error).message}`);
-  assert.equal(await boom, 'caught: 第一个操作炸了');
-  const answer = await store.queue(() => '仍然活着');
-  assert.equal(answer, '仍然活着');
-});
-
-test('queue 保持确定顺序：先进队的先执行', async () => {
-  const store = freshStore();
-  const order: string[] = [];
-  await Promise.all([
-    store.queue(() => (order.push('first'), 'first')),
-    store.queue(() => (order.push('second'), 'second')),
-  ]);
-  assert.deepEqual(order, ['first', 'second']);
-});
-
 test('appendEvent 清洗 note 换行，永远单行 JSONL', () => {
   const store = freshStore();
   store.appendEvent({ ts: '2026-10-01T00:00:00.000Z', task: '20261001-a3f2', event: 'created', version: 1, note: '第一行\n第二行' });

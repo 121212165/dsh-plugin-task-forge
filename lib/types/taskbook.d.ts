@@ -86,9 +86,8 @@ export declare const HANDSHAKE_TEXT: string;
 /** What an empty section prints as, and what must read back as empty again. */
 export declare const EMPTY_SECTION = "\uFF08\u65E0\uFF09";
 export declare function renderTaskMarkdown(task: TaskBook): string;
-/** 正文里用户常见的 `## 小标题` 行会在 parse 时被当成真标题、截断上一段
- * 内容；转义为 `##<零宽空格>` 让它按字面存活，read 侧再还原。字段内容
- * 被转义后视觉上几乎无差，但不再可能丢数据。 */
+/** 正文里的 Markdown 标题不能与任务书协议标题混淆。用可见反斜杠转义，
+ * 避免复制/消息通道剥掉零宽字符后，正文被解析器误认为协议边界。 */
 export declare function escapeSection(text: string): string;
 export declare function unescapeSection(text: string): string;
 /** Roundtrip parser — a relayed file pasted back (or edited by hand) must come

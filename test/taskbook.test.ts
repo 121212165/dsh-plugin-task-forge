@@ -271,10 +271,14 @@ test('withNote starts the CONTEXT when it was empty, and collapses messy whitesp
 test('正文里的 ## 小标题不再截断段落：roundtrip 一字不差', () => {
   const task = {
     ...base,
-    goal: ['第一段。', '### 用户粘进来的小标题', '第二段内容。', '## 又一个小标题'].join('\n'),
+    goal: ['第一段。', '### 用户粘进来的小标题', '第二段内容。', '\\## 原文已有反斜杠', '## 又一个小标题'].join('\n'),
     decisions: 'D1 选了方案 A：理由如下\n## 居然还有\n继续写',
   };
-  const parsed = parseTaskMarkdown(renderTaskMarkdown(task));
+  const rendered = renderTaskMarkdown(task);
+  assert.ok(!rendered.includes('\u200b'), 'new task books must not depend on invisible escapes');
+  assert.ok(rendered.includes('\\### 用户粘进来的小标题'), 'literal headings use a visible escape');
+  const transported = rendered.replace(/\u200b/g, ''); // simulate a channel that strips zero-width characters
+  const parsed = parseTaskMarkdown(transported);
   assert.deepEqual(parsed.issues, []);
   assert.ok(parsed.task);
   assert.equal(parsed.task.goal, task.goal);

@@ -48,12 +48,6 @@ export declare function writeAtomic(dest: string, content: string): void;
 export declare class ForgeStore {
     readonly root: string;
     readonly ledgerPath: string;
-    /** task.md 的读改写必须整段排队执行：单实例内多窗口命令、多 dsh 进程
-     * 竞争同一数据目录时，load→改→save 否则会互相覆盖（尤其 targets.push）。
-     * 链式 promise 即可——失败必须被 catch 后继续，否则断链会让所有后续
-     * 操作永远排队。 */
-    private chain;
-    queue<T>(fn: () => T): Promise<T>;
     constructor(dataPath: string | undefined);
     taskPath(id: string): string;
     outboxPath(name: string): string;

@@ -135,9 +135,9 @@ test('forge_write compiles fields onto the draft and stamps the ledger', async (
   assert.equal(task.goal, '每天备份一次数据');
   assert.equal(task.version, 1); // compile fills v1, it does not bump
   assert.ok(task.decisions.includes('D1'));
-  const revised = store.loadStates().events.filter((event) => event.event === 'revised');
-  assert.equal(revised.length, 1);
-  assert.equal(revised[0]!.note, 'compiled');
+  const compiled = store.loadStates().events.filter((event) => event.event === 'compiled');
+  assert.equal(compiled.length, 1);
+  assert.equal(compiled[0]!.note, 'compiled');
 });
 
 test('forge_write interview round records questions without compiling', async () => {
@@ -186,6 +186,32 @@ test('/relay errors on unknown ids', async () => {
   const harness = await mounted();
   const result = fire(harness, 'relay', '20990101-zzzz');
   assert.equal(result.kind, 'error');
+});
+
+test('task readers give repair guidance for malformed frontmatter', async () => {
+  const harness = await mounted();
+  const id = await forged(harness, '写周报机器人');
+  const taskPath = join(harness.dataPath, 'tasks', id, 'task.md');
+  const original = readFileSync(taskPath, 'utf8');
+  writeFileSync(taskPath, original.replace(/^version: 1$/m, 'version: nope'), 'utf8');
+
+  for (const [command, input] of [
+    ['relay', id],
+    ['ack', `${id} 回读内容`],
+    ['answer', `${id} Q1 回答`],
+    ['forge-done', id],
+    ['forge-show', id],
+    ['forge-note', `${id} 备注`],
+  ] as const) {
+    const result = fire(harness, command, input);
+    assert.equal(result.kind, 'error', `${command} should return a command error`);
+    assert.match(result.text, /损坏或不可读/);
+    assert.match(result.text, /task\.md/);
+    assert.ok(!result.text.includes(' at '), `${command} must not leak a stack trace`);
+  }
+
+  const toolReply = await harness.tool('forge_write').execute({ task_id: id, goal: '继续编译' });
+  assert.match(toolReply, /损坏或不可读/);
 });
 
 test('/ack on garbage is an invalid handshake: loud refusal, no state change', async () => {
@@ -384,6 +410,7 @@ test('interview closes its own loop: questions → /answer ×N → recompiled au
   assert.ok(compiled.decisions.includes('D2（原 Q2 已答）: 要签名'));
   assert.equal(compiled.open, '');
   assert.equal(store.loadStates().events.filter((event) => event.note === 'interview 答完 → 重新编译').length, 1);
+  assert.equal(store.loadStates().events.at(-1)?.event, 'compiled');
 
   // answering an already-answered gap does not inject a third compile turn
   assert.equal(fire(harness, 'answer', `${id} Q1 再答一次`).kind, 'error');
