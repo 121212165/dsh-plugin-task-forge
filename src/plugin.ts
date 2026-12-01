@@ -88,21 +88,6 @@ export class ForgeStore {
   readonly root: string;
   readonly ledgerPath: string;
 
-  /** task.md 的读改写必须整段排队执行：单实例内多窗口命令、多 dsh 进程
-   * 竞争同一数据目录时，load→改→save 否则会互相覆盖（尤其 targets.push）。
-   * 链式 promise 即可——失败必须被 catch 后继续，否则断链会让所有后续
-   * 操作永远排队。 */
-  private chain: Promise<unknown> = Promise.resolve();
-
-  queue<T>(fn: () => T): Promise<T> {
-    const next = this.chain.then(fn);
-    this.chain = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
-  }
-
   constructor(dataPath: string | undefined) {
     this.root = dataPath ? expandHome(dataPath) : join(homedir(), '.dsh', 'task-forge');
     this.ledgerPath = join(this.root, 'ledger.jsonl');
@@ -124,9 +109,13 @@ export class ForgeStore {
     if (!existsSync(path)) return null;
     const { task, issues } = parseTaskMarkdown(readFileSync(path, 'utf8'));
     // parseTaskMarkdown 对彻底不是任务书的垃圾返回 null 任务——直接放行
-    // 会让空壳任务照常 relay/save 覆盖磁盘，必须在这里炸出来。注意编译前
-    // 的草稿（acceptance 还空着）合法地带着字段 issues，不能当成损坏。
+    // 会让空壳任务照常 relay/save 覆盖磁盘，必须在这里炸出来。用户可以
+    // 直接 relay 未编译草稿，因此空验收标准可暂留；其他损坏字段不放行。
     if (!task) throw new Error(`任务书 ${id} 损坏无法解析：${issues.join('；')}`);
+    const invalid = issues.filter(
+      (issue) => !(!task.acceptance.trim() && issue.startsWith('acceptance 不能为空')),
+    );
+    if (invalid.length) throw new Error(`任务书 ${id} 字段无效：${invalid.join('；')}`);
     return task;
   }
 
@@ -218,6 +207,19 @@ export function apply(ctx: Context, config: Config): void {
     if (byTitle.length === 1) return { id: byTitle[0]!.id, tokenLen: token.length };
     if (byPrefix.length > 1 || byTitle.length > 1) return { error: `${token}（匹配到多个任务，说得更具体一点）` };
     return { error: token };
+  };
+
+  /** One user-facing error for every operation that reads a task book. Keep
+   * parser/filesystem details, but never leak an unhandled stack to the command. */
+  const loadTaskOrError = (id: string): { task: TaskBook } | { error: string } => {
+    try {
+      const task = store.loadTask(id);
+      if (task) return { task };
+      return { error: `找不到任务 ${id}。请先用 /forge-list 检查任务台账。` };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { error: `任务书 ${id} 已损坏或不可读：${detail}。请修复 ${join('tasks', id, 'task.md')} 后重试。` };
+    }
   };
 
   /** quota publishes its meter; a missing or unreadable file simply means no warning. */
@@ -392,7 +394,9 @@ export function apply(ctx: Context, config: Config): void {
         return { kind: 'error', text: `不认识 ide:${requested}。可派发：${IDE_TARGETS.map((target) => `ide:${target.tool}`).join(' / ')}。不带 ide: 前缀就按普通窗口名处理（把文件贴给那个窗口）。` };
       }
       const target = requested !== null ? `ide:${requested}` : (toMatch?.[1] ?? '未命名窗口');
-      const task = store.loadTask(found.id)!;
+      const loaded = loadTaskOrError(found.id);
+      if ('error' in loaded) return { kind: 'error', text: loaded.error };
+      const task = loaded.task;
       const now = new Date().toISOString();
       task.targets = withTarget(task.targets, target);
       task.status = 'relayed';
@@ -427,7 +431,9 @@ export function apply(ctx: Context, config: Config): void {
       const input = String(rawInput ?? '').trim();
       const found = taskById(input);
       if ('error' in found) return { kind: 'error', text: `用法：/ack <id> [--to <窗口名>] <回读全文>。没有任务书 ${found.error || '(空)'}。` };
-      const task = store.loadTask(found.id)!;
+      const loaded = loadTaskOrError(found.id);
+      if ('error' in loaded) return { kind: 'error', text: loaded.error };
+      const task = loaded.task;
       const toMatch = /\s--to\s+(\S+)/.exec(input);
       // One holder needs no flag; several windows must say which one read back,
       // otherwise the per-window ledger would credit the wrong window.
@@ -475,7 +481,9 @@ export function apply(ctx: Context, config: Config): void {
       const input = String(rawInput ?? '').trim();
       const found = taskById(input);
       if ('error' in found) return { kind: 'error', text: `用法：/answer <id> <Q编号> <答案>。没有任务书 ${found.error || '(空)'}。` };
-      const task = store.loadTask(found.id)!;
+      const loaded = loadTaskOrError(found.id);
+      if ('error' in loaded) return { kind: 'error', text: loaded.error };
+      const task = loaded.task;
       const rest = input.trim().slice(found.tokenLen).trim();
       const [qid, ...answerParts] = rest.split(/\s+/);
       const answer = answerParts.join(' ').trim();
@@ -506,7 +514,7 @@ export function apply(ctx: Context, config: Config): void {
         store.appendEvent({
           ts: new Date().toISOString(),
           task: result.task.id,
-          event: 'revised',
+          event: 'compiled',
           version: result.task.version,
           status: result.task.status,
           title: result.task.title,
@@ -550,7 +558,9 @@ export function apply(ctx: Context, config: Config): void {
     handler: ({ rawInput }) => {
       const found = taskById(String(rawInput ?? ''));
       if ('error' in found) return { kind: 'error', text: `没有任务书 ${found.error || '(空)'}。/forge-list 先看台账。` };
-      const task = store.loadTask(found.id)!;
+      const loaded = loadTaskOrError(found.id);
+      if ('error' in loaded) return { kind: 'error', text: loaded.error };
+      const task = loaded.task;
       const now = new Date().toISOString();
       task.status = 'done';
       task.updatedAt = now;
@@ -568,7 +578,9 @@ export function apply(ctx: Context, config: Config): void {
       try {
         const found = taskById(String(rawInput ?? ''));
         if ('error' in found) return { kind: 'error', text: `没有任务书 ${found.error || '(空)'}。/forge-list 先看台账。` };
-        const task = store.loadTask(found.id)!;
+        const loaded = loadTaskOrError(found.id);
+        if ('error' in loaded) return { kind: 'error', text: loaded.error };
+        const task = loaded.task;
         const summary = `任务书 ${task.id}@v${task.version} [${STATUS_LABEL[task.status]}] · 窗口: ${targetSummary(task.targets, task.version)}`;
         return { kind: 'success', text: `${summary}\n\n${renderTaskMarkdown(task)}` };
       } catch (error) {
@@ -589,7 +601,9 @@ export function apply(ctx: Context, config: Config): void {
         const text = input.trim().slice(found.tokenLen).trim();
         if (!text) return { kind: 'error', text: `用法：/forge-note <模糊id> <备注文本>。备注以日期行追加到 CONTEXT，版本不变。` };
         const now = new Date();
-        const task = store.loadTask(found.id)!;
+        const loaded = loadTaskOrError(found.id);
+        if ('error' in loaded) return { kind: 'error', text: loaded.error };
+        const task = loaded.task;
         const next = withNote(task, text, now);
         store.saveTask(next);
         store.appendEvent({ ts: now.toISOString(), task: next.id, event: 'noted', version: next.version, status: next.status, title: next.title, note: text });
@@ -640,8 +654,9 @@ export function apply(ctx: Context, config: Config): void {
         // task_id 是模型可控输入：先过格式校验，非法形状不触碰文件系统。
         const id = String(args.task_id ?? '').trim();
         if (!isValidTaskId(id)) return `任务编号不合法 ${id || '(空)'}。任务 id 形如 20261001-a3f2，用编译指令里给的那个。`;
-        const task = store.loadTask(id);
-        if (!task) return `找不到任务 ${id}。先用 /forge 建草稿，再按编译指令里的 id 调本工具。`;
+        const loaded = loadTaskOrError(id);
+        if ('error' in loaded) return loaded.error;
+        const task = loaded.task;
         const now = new Date().toISOString();
         const questions = typeof args.questions === 'string' ? args.questions.trim() : '';
         const isInterviewRound = questions.length > 0 && !String(args.goal ?? '').trim();
@@ -668,9 +683,8 @@ export function apply(ctx: Context, config: Config): void {
         store.appendEvent({
           ts: now,
           task: next.id,
-          // 编译落盘 version 不变，但事件名沿用上游的 'revised'（note 里写
-          // 'compiled' 区分），台账下游都按这个名字统计。
-          event: 'revised',
+          // `compiled` 不改协议版本；`revised` 专用于 version 已递增的修订。
+          event: 'compiled',
           version: next.version,
           status: next.status,
           title: next.title,
