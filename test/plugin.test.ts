@@ -596,6 +596,23 @@ test('/ack --to records which window read back which version', async () => {
   assert.equal(store.loadTask(id)!.targets[1]!.ackedVersion, undefined);
 });
 
+test('/ack rejects version 0 so a stale handshake can never corrupt targets', async () => {
+  const harness = await mounted();
+  const id = await forged(harness, '给相册增加地点筛选');
+  fireOk(harness, 'relay', `${id} --to 窗口B`);
+
+  const result = fire(harness, 'ack', `${id} --to 窗口B version: 0\n【回读】懂了。\n【缺口】\n无\nSTATUS: READY`);
+  assert.equal(result.kind, 'error');
+  assert.ok(result.text.includes('version'), result.text);
+  assert.ok(!result.text.includes('✓'), result.text);
+
+  // loadTask must keep parsing: writing ackedVersion:0 violates the targets schema.
+  const task = (await storeOf(harness)).loadTask(id);
+  assert.ok(task, 'task book must stay readable after a rejected ack');
+  assert.deepEqual(task.targets, [{ name: '窗口B' }]);
+  assert.equal(task.status, 'relayed');
+});
+
 test('forge_write presents a card that names the task and the file it touches', async () => {
   const harness = await mounted();
   const id = await forged(harness, '导出客户名单');

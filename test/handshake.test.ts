@@ -103,6 +103,13 @@ test('isStaleVersion only flags a concrete wrong version', () => {
   assert.equal(isStaleVersion(noVersion, 2), false); // missing version is an issue, not staleness
 });
 
+test('parseHandshake rejects version 0 instead of accepting a non-existent revision', () => {
+  const hs = parseHandshake('version: 0\n【回读】复述完整。\n【缺口】\n无\nSTATUS: READY');
+  assert.equal(hs.ok, false);
+  assert.equal(hs.version, 0);
+  assert.ok(hs.issues.some((issue) => issue.includes('version') && issue.includes('>=1')), JSON.stringify(hs.issues));
+});
+
 test('renderAckReply: invalid handshake returns repair instructions instead of a pass', () => {
   const reply = renderAckReply(parseHandshake('直接开工吧'), task, '窗口A');
   assert.ok(reply.startsWith('✗'));

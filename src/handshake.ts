@@ -61,6 +61,7 @@ export function parseHandshake(input: string): Handshake {
   const versionMatch = lastMatch(VERSION_RE, text);
   const version = versionMatch ? Number.parseInt(versionMatch[1]!, 10) : null;
   if (version === null) issues.push('缺少 version 确认（接收方必须注明它读到的是哪一版）');
+  else if (!Number.isInteger(version) || version < 1) issues.push(`version 必须是 >=1 的整数（收到 ${versionMatch![1]!}）`);
 
   const restatement = sectionAfter(text, MARKERS.restatement);
   if (!restatement) issues.push('缺少【回读】段——没有复述理解就不算确认');
@@ -82,7 +83,7 @@ export function parseHandshake(input: string): Handshake {
     }
   }
 
-  return { ok: status !== null && restatement !== '' && version !== null, status, version, restatement, gaps, issues };
+  return { ok: status !== null && restatement !== '' && version !== null && Number.isInteger(version) && version >= 1, status, version, restatement, gaps, issues };
 }
 
 /** A receiver that stamps READY while still listing questions has answered them on
