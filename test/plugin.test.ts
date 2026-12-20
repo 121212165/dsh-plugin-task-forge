@@ -151,6 +151,37 @@ test('forge_write interview round records questions without compiling', async ()
   assert.equal(task.status, 'draft');
   assert.ok(task.open.includes('发到哪个平台'));
   assert.equal(store.loadStates().events.filter((event) => event.note === 'interview 问题清单').length, 1);
+  assert.equal(store.loadStates().events.at(-1)?.event, 'questions-recorded');
+  assert.ok(!store.loadStates().events.some((event) => event.event === 'compiled'));
+  assert.ok(!harness.sectionText().includes('待编译任务'), 'awaiting answers is not a compile demand');
+});
+
+test('interview recompile stays pending until forge_write actually lands', async () => {
+  const harness = await mounted();
+  const id = await forged(harness, '做发布流水线 --mode interview');
+  await harness.tool('forge_write').execute({ task_id: id, questions: 'Q1: 发到哪个平台' });
+
+  const store = await storeOf(harness);
+  assert.equal(store.loadStates().events.at(-1)?.event, 'questions-recorded');
+  assert.ok(!harness.sectionText().includes('待编译任务'));
+
+  fireOk(harness, 'answer', `${id} Q1 内网 registry`);
+  assert.equal(store.loadStates().events.at(-1)?.event, 'recompile-requested');
+  assert.equal(store.loadStates().events.at(-1)?.note, 'interview 答完 → 重新编译');
+  const pending = harness.sectionText();
+  assert.ok(pending.includes('待编译任务'), pending);
+  assert.ok(pending.includes(id), pending);
+  assert.equal(store.loadTask(id)!.acceptance, '');
+
+  const written = await harness.tool('forge_write').execute({
+    task_id: id,
+    title: '发布流水线',
+    goal: '发布到内网 registry',
+    acceptance: 'A1: 可发布',
+  });
+  assert.ok(written.includes('已落盘'), written);
+  assert.equal(store.loadStates().events.at(-1)?.event, 'compiled');
+  assert.ok(!harness.sectionText().includes('待编译任务'));
 });
 
 test('forge_write refuses unknown task ids', async () => {
@@ -410,11 +441,49 @@ test('interview closes its own loop: questions → /answer ×N → recompiled au
   assert.ok(compiled.decisions.includes('D2（原 Q2 已答）: 要签名'));
   assert.equal(compiled.open, '');
   assert.equal(store.loadStates().events.filter((event) => event.note === 'interview 答完 → 重新编译').length, 1);
-  assert.equal(store.loadStates().events.at(-1)?.event, 'compiled');
+  assert.equal(store.loadStates().events.at(-1)?.event, 'recompile-requested');
 
   // answering an already-answered gap does not inject a third compile turn
   assert.equal(fire(harness, 'answer', `${id} Q1 再答一次`).kind, 'error');
   assert.equal(harness.followups.length, 2);
+});
+
+test('/answer on a ready task reopens the handshake for the new version', async () => {
+  const harness = await mounted();
+  const id = await forged(harness, '写周报机器人');
+  await harness.tool('forge_write').execute({
+    task_id: id,
+    title: '周报',
+    goal: '写周报',
+    acceptance: 'A1: 每周输出',
+    open: 'Q1: 发到哪',
+  });
+  fireOk(harness, 'relay', `${id} --to 窗口A`);
+  fireOk(harness, 'ack', `${id} version: 1\n【回读】懂了。\n【缺口】\n无\nSTATUS: READY`);
+
+  const store = await storeOf(harness);
+  assert.equal(store.loadTask(id)!.status, 'ready');
+  const answered = fireOk(harness, 'answer', `${id} Q1 部门群`);
+  assert.ok(answered.includes('v2'), answered);
+  assert.equal(store.loadTask(id)!.status, 'relayed');
+  const list = fire(harness, 'forge-list').text;
+  assert.ok(list.includes(`${id}@v2 [待回读]`), list);
+  assert.ok(!list.includes('可以让它开工'), list);
+});
+
+test('/forge-list counts answered-gap decision lines like D2（原 Q1 已答）', async () => {
+  const harness = await mounted();
+  const id = await forged(harness, '装修报价');
+  await harness.tool('forge_write').execute({
+    task_id: id,
+    title: '报价',
+    goal: '报个价',
+    acceptance: 'A1: 有报价',
+    decisions: 'D1: 按展开面积\nD2（原 Q1 已答）: 不包五金',
+    open: 'Q2: 交付周期',
+  });
+  const list = fire(harness, 'forge-list').text;
+  assert.ok(list.includes('决策 2'), list);
 });
 
 test('without a live session the interview loop hands over a paste-me compile block', async () => {

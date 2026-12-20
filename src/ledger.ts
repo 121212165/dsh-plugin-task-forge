@@ -8,7 +8,7 @@ import { STATUS_LABEL, targetSummary, type TaskBook, type TaskStatus, type TaskT
 // 'compiled' 是新代码编译落盘用的（version 不走 revise）；'revised' 是历史遗留
 //（旧版编译也记它）——都保留在白名单里，旧台账继续可读，新代码的名字不再
 // 和“每次 revise 必须 version+1”的契约打架。
-export type LedgerEventKind = 'created' | 'compiled' | 'revised' | 'relayed' | 'acked' | 'gap-resolved' | 'noted' | 'done';
+export type LedgerEventKind = 'created' | 'compiled' | 'revised' | 'relayed' | 'acked' | 'gap-resolved' | 'noted' | 'done' | 'questions-recorded' | 'recompile-requested';
 
 export interface LedgerEvent {
   ts: string;
@@ -32,6 +32,8 @@ export interface TaskState {
   /** handshake tallies folded from acked events */
   acksReady: number;
   acksGap: number;
+  acksStale?: number;
+  lastAckOutcome?: 'ready' | 'gap' | 'stale';
   /** context notes appended via /forge-note — metadata, version untouched */
   notes: number;
   lastNote?: string;
@@ -41,7 +43,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const KINDS: readonly string[] = ['created', 'compiled', 'revised', 'relayed', 'acked', 'gap-resolved', 'noted', 'done'];
+const KINDS: readonly string[] = ['created', 'compiled', 'revised', 'relayed', 'acked', 'gap-resolved', 'noted', 'done', 'questions-recorded', 'recompile-requested'];
 
 export function parseLine(line: string): LedgerEvent | null {
   const text = line.trim();
@@ -95,6 +97,7 @@ export function foldStates(events: LedgerEvent[]): TaskState[] {
       events: 0,
       acksReady: 0,
       acksGap: 0,
+      acksStale: 0,
       notes: 0,
     };
     current.events += 1;
@@ -110,8 +113,20 @@ export function foldStates(events: LedgerEvent[]): TaskState[] {
       current.targets.push(event.target);
     }
     if (event.event === 'acked') {
-      if (event.status === 'ready') current.acksReady += 1;
-      else if (/need-input|stale/i.test(event.note ?? '')) current.acksGap += 1;
+      // Verdict comes from the ack note before status: a non-passing ack on an
+      // already-ready task leaves status 'ready', so keying on status alone
+      // silently credited gaps/stale acks as passed read-backs.
+      const note = event.note ?? '';
+      if (/stale/i.test(note)) {
+        current.acksStale = (current.acksStale ?? 0) + 1;
+        current.lastAckOutcome = 'stale';
+      } else if (/need-input|缺口/i.test(note)) {
+        current.acksGap += 1;
+        current.lastAckOutcome = 'gap';
+      } else if (event.status === 'ready') {
+        current.acksReady += 1;
+        current.lastAckOutcome = 'ready';
+      }
     }
     states.set(event.task, current);
   }
@@ -132,15 +147,20 @@ export function relativeTime(ts: string, now: Date = new Date()): string {
 }
 
 /** The one action that moves this task forward, by protocol position. */
-export function nextStepHint(status: string, acksGap: number): string {
+export function nextStepHint(status: string, acksGap: number, lastNote = '', lastAckOutcome = ''): string {
   switch (status) {
     case 'draft':
+      if (lastNote === 'compiled') return '已编译：/relay <id> [--to <窗口名>|ide:<工具名>] 导出交接包';
+      if (lastNote === 'interview 问题清单') return '等用户逐条 /answer <id> <Q编号> <答案>（答完自动重新编译）';
       return '等模型编译（forge_write），或直接 /relay 导出草稿';
     case 'relayed':
+      if (/→/.test(lastNote)) return '新版已生成：重新 /relay 给已交接窗口，等对方按新版回读';
+      if (/^stale/i.test(lastNote)) return '对方确认的是旧版：重新 /relay 新版并等对方按新版回读';
       return acksGap > 0
         ? '有回读待补缺口：/answer 逐条回答，答完重新 /relay 新版'
         : '等接收方回读；把回读全文交给 /ack';
     case 'ready':
+      if (lastAckOutcome === 'gap' || lastAckOutcome === 'stale') return '最新回读待补缺口或已过期：处理后重新 /relay 新版并等对方按新版回读';
       return '可以让它开工；引用任务一定带 id@version';
     case 'in-progress':
       return '干完 /forge-done 收档';
@@ -179,6 +199,7 @@ export function renderForgeList(states: TaskState[], skipped = 0, details: Map<s
     if (detail?.mode) facts.push(detail.mode === 'interview' ? 'interview' : 'auto');
     if (state.acksReady) facts.push(`回读通过 ${state.acksReady} 次`);
     if (state.acksGap) facts.push(`待补缺口 ${state.acksGap} 次`);
+    if (state.acksStale) facts.push(`过期回读 ${state.acksStale} 次`);
     if (state.notes) facts.push(`备注 ${state.notes}`);
     if (detail) {
       if (detail.missing) facts.push('⚠ 任务书文件缺失');
@@ -193,7 +214,7 @@ export function renderForgeList(states: TaskState[], skipped = 0, details: Map<s
     else if (state.targets.length) facts.push(`交接: ${state.targets.join(', ')}`);
     if (state.status === 'draft' && state.lastNote) facts.push(state.lastNote);
     lines.push('      ' + facts.join(' · '));
-    const hint = nextStepHint(state.status, state.acksGap);
+    const hint = nextStepHint(state.status, state.acksGap + (state.acksStale ?? 0), state.lastNote, state.lastAckOutcome);
     if (hint) lines.push(`      ▸ ${hint}`);
   }
   if (skipped) lines.push(`⚠ ${skipped} 行台账损坏被跳过`);

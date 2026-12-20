@@ -214,3 +214,51 @@ test('driftAlerts：一致时不产生任何警告', () => {
   const alerts = driftAlerts(states, () => ({ ...taskbookStub, version: 2 }));
   assert.deepEqual(alerts, []);
 });
+
+test('compiled drafts and interview question rounds get hints matching their actual ledger position', () => {
+  const compiled = foldStates([
+    { ts: '2026-10-01T00:00:01.000Z', task: '20261001-a3f2', event: 'created', version: 1, status: 'draft', title: '报价器' },
+    { ts: '2026-10-01T00:00:02.000Z', task: '20261001-a3f2', event: 'compiled', version: 1, status: 'draft', title: '报价器', note: 'compiled' },
+  ]);
+  const compiledList = renderForgeList(compiled);
+  assert.ok(compiledList.includes('已编译'), compiledList);
+  assert.ok(compiledList.includes('/relay'), compiledList);
+  assert.ok(!compiledList.includes('等模型编译'), compiledList);
+
+  const asked = foldStates([
+    { ts: '2026-10-01T00:00:03.000Z', task: '20261001-b7k1', event: 'created', version: 1, status: 'draft', title: '发布流水线' },
+    { ts: '2026-10-01T00:00:04.000Z', task: '20261001-b7k1', event: 'questions-recorded', version: 1, status: 'draft', title: '发布流水线', note: 'interview 问题清单' },
+  ]);
+  const askedList = renderForgeList(asked);
+  assert.ok(askedList.includes('/answer'), askedList);
+  assert.ok(!askedList.includes('等模型编译'), askedList);
+});
+
+test('non-passing acks are never tallied as read-back passes, even when status stays ready', () => {
+  const events: LedgerEvent[] = [
+    { ts: '2026-10-01T00:00:01.000Z', task: '20261001-a3f2', event: 'created', version: 1, status: 'draft', title: '周报机器人' },
+    { ts: '2026-10-01T00:00:02.000Z', task: '20261001-a3f2', event: 'relayed', version: 1, status: 'relayed', target: '窗口A' },
+    { ts: '2026-10-01T00:00:03.000Z', task: '20261001-a3f2', event: 'acked', version: 1, status: 'ready', target: '窗口A' },
+    { ts: '2026-10-01T00:00:04.000Z', task: '20261001-a3f2', event: 'acked', version: 1, status: 'ready', target: '窗口A', note: 'need-input · 缺口 1 条' },
+    { ts: '2026-10-01T00:00:05.000Z', task: '20261001-a3f2', event: 'acked', version: 1, status: 'ready', target: '窗口A', note: 'READY 但列了缺口 · 缺口 2 条' },
+    { ts: '2026-10-01T00:00:06.000Z', task: '20261001-a3f2', event: 'acked', version: 1, status: 'ready', target: '窗口A', note: 'stale v1' },
+  ];
+  const [state] = foldStates(events);
+  assert.equal(state!.acksReady, 1);
+  assert.equal(state!.acksGap, 2);
+  assert.equal(state!.acksStale, 1);
+  assert.equal(state!.lastAckOutcome, 'stale');
+  const list = renderForgeList([state!]);
+  assert.ok(list.includes('回读通过 1 次'), list);
+  assert.ok(list.includes('待补缺口 2 次'), list);
+  assert.ok(list.includes('过期回读 1 次'), list);
+  assert.ok(!list.includes('可以让它开工'), list);
+});
+
+test('new ledger event kinds survive parseLine/eventLine roundtrip', () => {
+  for (const event of ['questions-recorded', 'recompile-requested'] as const) {
+    const line = eventLine({ ts: '2026-10-01T00:00:07.000Z', task: '20261001-a3f2', event, version: 1, status: 'draft', title: 'x', note: event });
+    const back = parseLine(line);
+    assert.equal(back?.event, event);
+  }
+});

@@ -3,7 +3,7 @@
  * version of which task" — the system-prompt section reads it live, so a
  * relay or ack lands in every future session without restarts. */
 import { type TaskBook, type TaskTarget } from './taskbook.ts';
-export type LedgerEventKind = 'created' | 'compiled' | 'revised' | 'relayed' | 'acked' | 'gap-resolved' | 'noted' | 'done';
+export type LedgerEventKind = 'created' | 'compiled' | 'revised' | 'relayed' | 'acked' | 'gap-resolved' | 'noted' | 'done' | 'questions-recorded' | 'recompile-requested';
 export interface LedgerEvent {
     ts: string;
     task: string;
@@ -25,6 +25,8 @@ export interface TaskState {
     /** handshake tallies folded from acked events */
     acksReady: number;
     acksGap: number;
+    acksStale?: number;
+    lastAckOutcome?: 'ready' | 'gap' | 'stale';
     /** context notes appended via /forge-note — metadata, version untouched */
     notes: number;
     lastNote?: string;
@@ -41,7 +43,7 @@ export declare function foldStates(events: LedgerEvent[]): TaskState[];
 /** Compact relative time for the ledger view ("刚刚", "3 小时前", "2 天前"). */
 export declare function relativeTime(ts: string, now?: Date): string;
 /** The one action that moves this task forward, by protocol position. */
-export declare function nextStepHint(status: string, acksGap: number): string;
+export declare function nextStepHint(status: string, acksGap: number, lastNote?: string, lastAckOutcome?: string): string;
 /** Per-task facts that live in the task book, not the ledger. */
 export interface TaskDetail {
     mode?: string;
