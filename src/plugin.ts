@@ -298,10 +298,15 @@ export function apply(ctx: Context, config: Config): void {
     const pending = events
       .filter((event) => event.event === 'created' && !compiled.has(event.task))
       .map((event) => event.task);
+    // An interview task is only queued for compile after its answers are
+    // complete (recompile-requested); otherwise the generic "compile now"
+    // block would fight the interview instruction.
+    const recompileRequested = new Set(events.filter((event) => event.event === 'recompile-requested').map((event) => event.task));
     const blocks: string[] = [];
     for (const id of pending.slice(0, 3)) {
       const task = store.loadTask(id);
       if (!task || task.status !== 'draft' || task.acceptance.trim()) continue; // only drafts pending compile
+      if (task.mode === 'interview' && !recompileRequested.has(id)) continue;
       blocks.push(
         [
           `### 待编译任务 ${id}（${task.mode === 'interview' ? 'interview' : 'auto'} 模式）`,
@@ -490,6 +495,9 @@ export function apply(ctx: Context, config: Config): void {
       if (!qid || !answer) return { kind: 'error', text: `用法：/answer ${task.id} <Q编号> <答案>。缺口编号见 /forge-list 或上次 /ack 输出。` };
       const result = applyAnswer(task, qid, answer);
       if (result.kind === 'missing') return { kind: 'error', text: `${task.id} 的开放缺口里没有 ${qid}。当前缺口：\n${task.open || '（无）'}` };
+      // A version bump invalidates every previous ack — a task that was
+      // 'ready' goes back to 'relayed' until the new version is re-acked.
+      if (result.task.status === 'ready') result.task.status = 'relayed';
       store.saveTask(result.task);
       store.appendEvent({
         ts: new Date().toISOString(),
@@ -514,7 +522,8 @@ export function apply(ctx: Context, config: Config): void {
         store.appendEvent({
           ts: new Date().toISOString(),
           task: result.task.id,
-          event: 'compiled',
+          // Do not claim 'compiled' before forge_write actually lands.
+          event: 'recompile-requested',
           version: result.task.version,
           status: result.task.status,
           title: result.task.title,
@@ -539,7 +548,7 @@ export function apply(ctx: Context, config: Config): void {
           details.set(state.id, {
             mode: task.mode,
             gaps: remainingGapIds(task.open).length,
-            decisions: task.decisions.split(/\r?\n/).filter((line) => /^\s*D\d+(?=$|[\s:：.)、])/.test(line)).length,
+            decisions: task.decisions.split(/\r?\n/).filter((line) => /^\s*D\d+/.test(line)).length,
             targets: task.targets,
             cost: renderCostCompact(estimateTaskCost({ text: renderTaskMarkdown(task), windows: task.targets.length, steps })),
           });
@@ -683,8 +692,9 @@ export function apply(ctx: Context, config: Config): void {
         store.appendEvent({
           ts: now,
           task: next.id,
-          // `compiled` 不改协议版本；`revised` 专用于 version 已递增的修订。
-          event: 'compiled',
+          // The interview question round is not a compiled book — logging it
+          // as 'compiled' hid the task from compilePending() forever.
+          event: isInterviewRound ? 'questions-recorded' : 'compiled',
           version: next.version,
           status: next.status,
           title: next.title,

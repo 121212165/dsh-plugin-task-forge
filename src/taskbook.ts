@@ -385,6 +385,16 @@ export function renderCompileInstruction(task: TaskBook, rawNeed: string): strin
     '"""',
     rawNeed.trim(),
     '"""',
+    ...(recompile ? [
+      '当前任务书已有内容（权威副本，直接使用；不要再去工作区找文件）：',
+      `标题：${task.title}`,
+      `目标：${task.goal}`,
+      '已定决策（DECISIONS）：',
+      task.decisions || '（无）',
+      '开放缺口（OPEN）：',
+      task.open || '（无）',
+      '用户答复已以 D#（原 Qn 已答）的形式写在 DECISIONS 里：原样保留这些行、不要重问，并融进目标/约束/验收标准；直接调用 forge_write 一次传全部字段。',
+    ] : []),
     '编译要求：',
     '1. 深入推演：暴露隐含假设、歧义和缺失信息，不要替用户拍板关键决策。',
     recompile

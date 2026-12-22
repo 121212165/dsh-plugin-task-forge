@@ -297,3 +297,22 @@ test('旧格式（裸逗号 targets）仍然可读：兼容期不炸历史文件
   const parsed = parseTaskMarkdown(legacy);
   assert.deepEqual(parsed.task?.targets, [{ name: '窗口A' }, { name: '窗口B' }]);
 });
+
+test('interview recompile instruction embeds the authoritative current book instead of pointing at the workspace', () => {
+  const task = {
+    ...base,
+    mode: 'interview' as const,
+    phase: 'awaiting-answers' as const,
+    title: '发布流水线',
+    goal: '把发布流程自动化',
+    decisions: 'D1（原 Q1 已答）: 内网 registry\nD2（原 Q2 已答）: 要签名',
+    open: '',
+  };
+  const text = renderCompileInstruction(task, '做发布流水线');
+  assert.ok(text.includes('当前任务书已有内容'), text);
+  assert.ok(text.includes('不要再去工作区找文件'), text);
+  assert.ok(text.includes('标题：发布流水线'), text);
+  assert.ok(text.includes('D1（原 Q1 已答）: 内网 registry'), text);
+  assert.ok(text.includes('D2（原 Q2 已答）: 要签名'), text);
+  assert.ok(text.includes('开放缺口（OPEN）'), text);
+});
