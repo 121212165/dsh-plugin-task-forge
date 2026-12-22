@@ -53,6 +53,8 @@ dsh plugin --profile web add github:121212165/dsh-plugin-task-forge
 | `/forge-list` | 台账：任务 × 版本 × 每个窗口的回读状态（`窗口A✓v2 / 窗口B◐v1 / 窗口C○`）× 缺口/决策计数 × 下一步 |
 | `/forge-done <id>` | 标记完成（不再注入系统提示） |
 
+`forge_write` 只接受 `/forge` 新建且尚未编译的草稿，或 `/answer` 后明确请求的重新编译；已编译任务不能被自由对话覆盖。拒绝写入时任务书文件和台账都保持不变。
+
 ## 单任务 token 预估
 
 派发之前先知道这一趟要烧多少。口径在 `src/task-cost.ts`（纯函数，同输入同输出）：

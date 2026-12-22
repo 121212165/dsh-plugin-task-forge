@@ -140,6 +140,32 @@ test('forge_write compiles fields onto the draft and stamps the ledger', async (
   assert.equal(compiled[0]!.note, 'compiled');
 });
 
+test('forge_write cannot overwrite a compiled draft from a later free conversation', async () => {
+  const harness = await mounted();
+  const id = await forged(harness, '保留原有草稿内容');
+  await harness.tool('forge_write').execute({
+    task_id: id,
+    title: '原任务书',
+    goal: '保留现有任务书',
+    acceptance: 'A1: 内容保持不变',
+  });
+
+  const store = await storeOf(harness);
+  const path = store.taskPath(id);
+  const before = readFileSync(path, 'utf8');
+  const eventCount = store.loadStates().events.length;
+  const refusal = await harness.tool('forge_write').execute({
+    task_id: id,
+    title: '无关自由对话',
+    goal: '覆盖已有任务书',
+    acceptance: 'A1: 这次覆盖必须被拒绝',
+  });
+
+  assert.ok(refusal.includes('没有待执行的编译授权'), refusal);
+  assert.equal(readFileSync(path, 'utf8'), before, 'denied calls must leave the task file byte-for-byte unchanged');
+  assert.equal(store.loadStates().events.length, eventCount, 'denied calls must not append ledger events');
+});
+
 test('forge_write interview round records questions without compiling', async () => {
   const harness = await mounted();
   const id = await forged(harness, '做发布流水线 --mode interview');
